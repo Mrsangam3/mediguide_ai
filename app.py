@@ -1,7 +1,8 @@
 import os
 
-from flask import Flask, render_template, jsonify, request, session
+from flask import Flask, render_template, jsonify, request, session, make_response
 from dotenv import load_dotenv
+from itsdangerous import URLSafeSerializer, BadSignature
 try:
     from groq import Groq
 except ImportError:
@@ -35,6 +36,101 @@ app = Flask(__name__)
 
 app.config["SECRET_KEY"] = os.getenv("SECRET_KEY") or "dev-secret-key-change-me"
 app.secret_key = app.config["SECRET_KEY"]
+
+
+# ---------------------------------------------------------
+# CORS & Stateless Mobile Session Support
+# ---------------------------------------------------------
+
+DEFAULT_ALLOWED_ORIGINS = {
+    "capacitor://localhost",
+    "ionic://localhost",
+    "http://localhost",
+    "https://localhost",
+    "http://127.0.0.1",
+    "https://127.0.0.1",
+}
+
+
+def is_origin_allowed(origin):
+    """Return True if the request origin is permitted for mobile/web API access."""
+    if not origin:
+        return False
+
+    extra_origins = {
+        item.strip()
+        for item in (os.getenv("ALLOWED_ORIGINS") or "").split(",")
+        if item.strip()
+    }
+    if "*" in extra_origins or origin in DEFAULT_ALLOWED_ORIGINS or origin in extra_origins:
+        return True
+
+    return origin.startswith(("http://localhost:", "https://localhost:", "http://127.0.0.1:"))
+
+
+@app.before_request
+def handle_cors_preflight():
+    if request.method == "OPTIONS" and request.path.startswith("/api/"):
+        return make_response("", 204)
+    return None
+
+
+@app.after_request
+def add_cors_headers(response):
+    origin = request.headers.get("Origin")
+    if origin and is_origin_allowed(origin):
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Vary"] = "Origin"
+        response.headers["Access-Control-Allow-Credentials"] = "true"
+        response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+        response.headers["Access-Control-Allow-Headers"] = (
+            "Content-Type, Authorization, X-Session-Token, X-Mobile-Client"
+        )
+        response.headers["Access-Control-Expose-Headers"] = "X-Session-Token"
+    return response
+
+
+def _get_token_serializer():
+    return URLSafeSerializer(app.secret_key, salt="mediguide-mobile-session")
+
+
+def get_client_session(data=None):
+    """
+    Return (state_mapping, is_token_session).
+    Mobile clients send X-Session-Token or X-Mobile-Client so state persists
+    even when WebViews block cross-site cookies.
+    """
+    token = request.headers.get("X-Session-Token")
+    if token is None and isinstance(data, dict) and "session_token" in data:
+        token = data.get("session_token")
+
+    use_token = token is not None or request.headers.get("X-Mobile-Client") == "1"
+    if not use_token:
+        return session, False
+
+    if token:
+        try:
+            loaded = _get_token_serializer().loads(token)
+            if isinstance(loaded, dict):
+                return loaded, True
+        except BadSignature:
+            pass
+
+    return {}, True
+
+
+def build_chat_response(payload, client_state, is_token_session, status_code=200):
+    """Build JSON response and attach updated mobile session token if applicable."""
+    if is_token_session:
+        # Cap fallback session_messages so the signed token stays compact
+        if "session_messages" in client_state and len(client_state["session_messages"]) > 12:
+            client_state["session_messages"] = client_state["session_messages"][-12:]
+        token = _get_token_serializer().dumps(client_state)
+        payload["session_token"] = token
+        resp = make_response(jsonify(payload), status_code)
+        resp.headers["X-Session-Token"] = token
+        return resp
+    return jsonify(payload), status_code
 
 
 # ---------------------------------------------------------
@@ -165,13 +261,14 @@ def get_medicines():
 def chat():
 
     data = request.get_json(silent=True) or {}
+    client_state, is_token_session = get_client_session(data)
 
     user_message = (data.get("message") or "").strip()
 
     if not user_message:
-        return jsonify({
+        return build_chat_response({
             "error": "Message cannot be empty"
-        }), 400
+        }, client_state, is_token_session, 400)
 
 
     # -----------------------------------------------------
@@ -188,7 +285,7 @@ def chat():
     if triage_result["triage_level"] == "emergency":
 
         # Emergency overrides any active assessment
-        session.pop("assessment", None)
+        client_state.pop("assessment", None)
 
         safety_reply = (
             "Your message contains symptoms that may require immediate "
@@ -197,12 +294,12 @@ def chat():
             "chatbot for emergency care."
         )
 
-        return jsonify({
+        return build_chat_response({
             "reply": safety_reply,
             "triage_level": "emergency",
             "safety_alert": True,
             "signals": triage_result["signals"]
-        })
+        }, client_state, is_token_session)
 
 
     # -----------------------------------------------------
@@ -213,7 +310,7 @@ def chat():
 
         # Stop the current assessment because a more urgent
         # symptom has appeared.
-        session.pop("assessment", None)
+        client_state.pop("assessment", None)
 
         safety_reply = (
             "Your symptoms may need prompt medical assessment. "
@@ -222,19 +319,19 @@ def chat():
             "determine the cause or severity of your symptoms."
         )
 
-        return jsonify({
+        return build_chat_response({
             "reply": safety_reply,
             "triage_level": "urgent",
             "safety_alert": True,
             "signals": triage_result["signals"]
-        })
+        }, client_state, is_token_session)
 
 
     # -----------------------------------------------------
     # STEP 4 — Continue existing assessment
     # -----------------------------------------------------
 
-    existing_assessment = session.get("assessment")
+    existing_assessment = client_state.get("assessment")
 
     if existing_assessment:
 
@@ -263,14 +360,14 @@ def chat():
 
             if next_question:
 
-                session["assessment"] = existing_assessment
+                client_state["assessment"] = existing_assessment
 
-                return jsonify({
+                return build_chat_response({
                     "reply": next_question,
                     "triage_level": "caution",
                     "safety_alert": False,
                     "assessment_active": True
-                })
+                }, client_state, is_token_session)
 
             # -------------------------------------------------
             # Assessment complete
@@ -281,7 +378,7 @@ def chat():
                 symptom = existing_assessment["symptom"]
 
                 # Remove assessment from session
-                session.pop("assessment", None)
+                client_state.pop("assessment", None)
 
                 # Build a summary of the user's answers
                 assessment_summary = "\n".join(
@@ -331,7 +428,7 @@ def chat():
                 try:
                     connection = get_db_connection()
                     cursor = connection.cursor(dictionary=True)
-                    conversation_id = session.get("conversation_id")
+                    conversation_id = client_state.get("conversation_id")
 
                     # Create a conversation if one does not exist
                     if not conversation_id:
@@ -341,7 +438,7 @@ def chat():
                         )
                         connection.commit()
                         conversation_id = cursor.lastrowid
-                        session["conversation_id"] = conversation_id
+                        client_state["conversation_id"] = conversation_id
 
                     # Save assessment summary
                     assessment_message = (
@@ -369,13 +466,13 @@ def chat():
                     if connection:
                         connection.close()
 
-                return jsonify({
+                return build_chat_response({
                     "reply": reply,
                     "triage_level": "caution",
                     "safety_alert": False,
                     "assessment_complete": True,
                     "answers": answers
-                })
+                }, client_state, is_token_session)
 
 
     # -----------------------------------------------------
@@ -389,7 +486,7 @@ def chat():
             []
         )
 
-        session["assessment"] = {
+        client_state["assessment"] = {
             "symptom": triage_result["signals"][0]["signal"],
             "questions": follow_up_questions,
             "current_question": 0,
@@ -397,7 +494,7 @@ def chat():
         }
 
         first_question = get_next_assessment_question(
-            session["assessment"]
+            client_state["assessment"]
         )
 
         caution_reply = (
@@ -406,14 +503,14 @@ def chat():
             f"{first_question}"
         )
 
-        return jsonify({
+        return build_chat_response({
             "reply": caution_reply,
             "triage_level": "caution",
             "safety_alert": False,
             "signals": triage_result["signals"],
             "follow_up_questions": follow_up_questions,
             "assessment_active": True
-        })
+        }, client_state, is_token_session)
 
 
     # ---------------------------------------------------------
@@ -450,7 +547,7 @@ def chat():
         connection = get_db_connection()
         cursor = connection.cursor(dictionary=True)
 
-        conversation_id = session.get("conversation_id")
+        conversation_id = client_state.get("conversation_id")
         if not conversation_id:
             cursor.execute(
                 "INSERT INTO conversations (title) VALUES (%s)",
@@ -458,7 +555,7 @@ def chat():
             )
             connection.commit()
             conversation_id = cursor.lastrowid
-            session["conversation_id"] = conversation_id
+            client_state["conversation_id"] = conversation_id
 
         cursor.execute(
             "INSERT INTO messages (conversation_id, role, content) VALUES (%s, %s, %s)",
@@ -473,11 +570,11 @@ def chat():
         previous_messages = cursor.fetchall() or []
     except Exception as db_err:
         print("DATABASE NOTICE (fallback to session):", repr(db_err))
-        if "session_messages" not in session:
-            session["session_messages"] = []
-        session["session_messages"].append({"role": "user", "content": user_message})
+        if "session_messages" not in client_state:
+            client_state["session_messages"] = []
+        client_state["session_messages"].append({"role": "user", "content": user_message})
         # Keep recent 8 messages for context
-        previous_messages = session["session_messages"][-8:]
+        previous_messages = client_state["session_messages"][-8:]
 
     # ---------------------------------------------------------
     # Build medical database context
@@ -534,8 +631,8 @@ Do not invent medical information that contradicts the database.
             except Exception as e:
                 print("Failed to save assistant response to DB:", repr(e))
 
-        if "session_messages" in session:
-            session["session_messages"].append({"role": "assistant", "content": reply})
+        if "session_messages" in client_state:
+            client_state["session_messages"].append({"role": "assistant", "content": reply})
 
         response_data = {
             "reply": reply,
@@ -545,13 +642,13 @@ Do not invent medical information that contradicts the database.
         if medicine_info:
             response_data["medicine_info"] = medicine_info
 
-        return jsonify(response_data)
+        return build_chat_response(response_data, client_state, is_token_session)
 
     except Exception as e:
         print("AI COMPLETION ERROR:", repr(e))
-        return jsonify({
+        return build_chat_response({
             "error": f"AI service error: {str(e)}"
-        }), 500
+        }, client_state, is_token_session, 500)
 
     finally:
         if cursor:

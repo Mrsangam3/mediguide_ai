@@ -5,6 +5,35 @@
 
 document.addEventListener("DOMContentLoaded", () => {
     // -------------------------------------------------------------------------
+    // 0. MOBILE / CAPACITOR RUNTIME HELPERS
+    // -------------------------------------------------------------------------
+    const isNativeApp = Boolean(
+        (window.Capacitor && typeof window.Capacitor.isNativePlatform === "function" && window.Capacitor.isNativePlatform()) ||
+        window.location.protocol === "capacitor:" ||
+        window.location.protocol === "ionic:" ||
+        window.location.protocol === "file:"
+    );
+
+    const DEFAULT_MOBILE_API_BASE = (window.MEDIGUIDE_CONFIG && window.MEDIGUIDE_CONFIG.API_BASE_URL)
+        ? window.MEDIGUIDE_CONFIG.API_BASE_URL.replace(/\/+$/, "")
+        : "";
+
+    function getApiBaseUrl() {
+        if (!isNativeApp) return "";
+        const custom = localStorage.getItem("mediguide_api_base");
+        return (custom || DEFAULT_MOBILE_API_BASE).replace(/\/+$/, "");
+    }
+
+    function apiUrl(path) {
+        const base = getApiBaseUrl();
+        return base ? `${base}${path}` : path;
+    }
+
+    function isPlaceholderBackend(url) {
+        return !url || url.includes("your-mediguide-api.vercel.app");
+    }
+
+    // -------------------------------------------------------------------------
     // 1. APPLICATION STATE
     // -------------------------------------------------------------------------
     const state = {
@@ -15,7 +44,8 @@ document.addEventListener("DOMContentLoaded", () => {
         theme: localStorage.getItem("mediguide_theme") || "light",
         autoTts: localStorage.getItem("mediguide_autotts") === "true",
         isRecording: false,
-        medicinesCache: []
+        medicinesCache: [],
+        sessionToken: sessionStorage.getItem("mediguide_session_token") || ""
     };
 
     // -------------------------------------------------------------------------
@@ -67,6 +97,12 @@ document.addEventListener("DOMContentLoaded", () => {
         openTriageGuideBtn: document.getElementById("openTriageGuideBtn"),
         disclaimerModal: document.getElementById("disclaimerModal"),
         openDisclaimerBtn: document.getElementById("openDisclaimerBtn"),
+        serverModal: document.getElementById("serverModal"),
+        openServerSettingsBtn: document.getElementById("openServerSettingsBtn"),
+        serverUrlInput: document.getElementById("serverUrlInput"),
+        serverTestStatus: document.getElementById("serverTestStatus"),
+        saveServerUrlBtn: document.getElementById("saveServerUrlBtn"),
+        resetServerUrlBtn: document.getElementById("resetServerUrlBtn"),
 
         // Toast
         toast: document.getElementById("toastNotification"),
@@ -252,7 +288,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
     function toggleVoiceRecognition() {
         if (!recognition) {
-            showToast("Speech recognition is not supported in this browser. Try Chrome/Edge.", "warning");
+            const msg = isNativeApp
+                ? "Speech recognition is unavailable in this WebView. Use your mobile keyboard's microphone button."
+                : "Speech recognition is not supported in this browser. Try Chrome/Edge.";
+            showToast(msg, "warning");
             return;
         }
 
@@ -279,9 +318,26 @@ document.addEventListener("DOMContentLoaded", () => {
     // -------------------------------------------------------------------------
     // 6. UI HELPERS & THEME
     // -------------------------------------------------------------------------
+    function syncNativeStatusBar(theme) {
+        const StatusBar = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.StatusBar;
+        if (!StatusBar) return;
+        try {
+            if (theme === "dark") {
+                StatusBar.setStyle({ style: "DARK" });
+                StatusBar.setBackgroundColor({ color: "#0b1120" });
+            } else {
+                StatusBar.setStyle({ style: "LIGHT" });
+                StatusBar.setBackgroundColor({ color: "#ffffff" });
+            }
+        } catch (err) {
+            console.debug("StatusBar sync skipped:", err);
+        }
+    }
+
     function initTheme() {
         document.documentElement.setAttribute("data-theme", state.theme);
         updateThemeIcon();
+        syncNativeStatusBar(state.theme);
     }
 
     function toggleTheme() {
@@ -289,6 +345,7 @@ document.addEventListener("DOMContentLoaded", () => {
         localStorage.setItem("mediguide_theme", state.theme);
         document.documentElement.setAttribute("data-theme", state.theme);
         updateThemeIcon();
+        syncNativeStatusBar(state.theme);
         showToast(`Theme switched to ${state.theme} mode`, "info");
     }
 
@@ -487,8 +544,13 @@ document.addEventListener("DOMContentLoaded", () => {
     ];
 
     async function loadMedicines() {
+        if (isNativeApp && isPlaceholderBackend(getApiBaseUrl())) {
+            state.medicinesCache = FALLBACK_DIRECTORY;
+            renderMedicinesDirectory(state.medicinesCache);
+            return;
+        }
         try {
-            const res = await fetch("/api/medicines");
+            const res = await fetch(apiUrl("/api/medicines"));
             if (res.ok) {
                 const data = await res.json();
                 if (data.medicines && data.medicines.length > 0) {
@@ -759,14 +821,18 @@ document.addEventListener("DOMContentLoaded", () => {
 
         // Attach action handlers
         const copyBtn = messageEl.querySelector(".copy-btn");
-        copyBtn.addEventListener("click", () => {
-            navigator.clipboard.writeText(replyText).then(() => {
+        copyBtn.addEventListener("click", async () => {
+            try {
+                await copyTextToClipboard(replyText);
                 copyBtn.innerHTML = '<i class="fa-solid fa-check text-success"></i> Copied!';
                 showToast("Message copied to clipboard");
                 setTimeout(() => {
                     copyBtn.innerHTML = '<i class="fa-solid fa-copy"></i> Copy';
                 }, 2200);
-            });
+            } catch (err) {
+                console.warn("Clipboard copy failed:", err);
+                showToast("Unable to copy text on this device", "warning");
+            }
         });
 
         const ttsBtn = messageEl.querySelector(".tts-btn");
@@ -794,6 +860,24 @@ document.addEventListener("DOMContentLoaded", () => {
     // -------------------------------------------------------------------------
     // 11. API CHAT INTERACTION
     // -------------------------------------------------------------------------
+    async function copyTextToClipboard(text) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            return navigator.clipboard.writeText(text);
+        }
+        const textarea = document.createElement("textarea");
+        textarea.value = text;
+        textarea.setAttribute("readonly", "");
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.select();
+        const ok = document.execCommand("copy");
+        document.body.removeChild(textarea);
+        if (!ok) {
+            throw new Error("Copy command failed");
+        }
+    }
+
     async function sendMessage(textToSend = null) {
         const text = textToSend || els.messageInput.value.trim();
         if (!text || state.isWaiting) return;
@@ -806,19 +890,44 @@ document.addEventListener("DOMContentLoaded", () => {
         // Add user message to UI
         appendUserMessage(text);
 
+        if (isNativeApp && isPlaceholderBackend(getApiBaseUrl())) {
+            appendBotMessage({
+                reply:
+                    "⚠️ **Backend Server Not Configured:** The mobile app is pointing to the placeholder URL (`" +
+                    getApiBaseUrl() +
+                    "`). Update `API_BASE_URL` in `static/js/config.js` (then run `npm run mobile:sync`) or tap the **Server Settings** icon (<i class=\"fa-solid fa-server\"></i>) in the sidebar to connect to your live Flask backend.",
+                triage_level: "routine"
+            });
+            showToast("Configure backend server URL", "warning");
+            return;
+        }
+
         // Show typing indicator
         setLoadingState(true);
 
         try {
-            const response = await fetch("/api/chat", {
+            const headers = {
+                "Content-Type": "application/json"
+            };
+            if (isNativeApp) {
+                headers["X-Mobile-Client"] = "1";
+                if (state.sessionToken) {
+                    headers["X-Session-Token"] = state.sessionToken;
+                }
+            }
+
+            const response = await fetch(apiUrl("/api/chat"), {
                 method: "POST",
-                headers: {
-                    "Content-Type": "application/json"
-                },
+                headers,
                 body: JSON.stringify({ message: text })
             });
 
             const data = await response.json();
+
+            if (data && data.session_token) {
+                state.sessionToken = data.session_token;
+                sessionStorage.setItem("mediguide_session_token", data.session_token);
+            }
 
             setLoadingState(false);
 
@@ -835,7 +944,7 @@ document.addEventListener("DOMContentLoaded", () => {
             console.error("Chat API error:", error);
             setLoadingState(false);
             appendBotMessage({
-                reply: "⚠️ **Network Error:** Unable to connect to the MediGuide AI server. Please verify the application is running.",
+                reply: "⚠️ **Network Error:** Unable to connect to the MediGuide AI server. Please verify your internet connection and backend server URL.",
                 triage_level: "routine"
             });
             showToast("Connection failed", "danger");
@@ -855,7 +964,9 @@ document.addEventListener("DOMContentLoaded", () => {
             els.sendIcon.style.display = "block";
             els.sendSpinner.style.display = "none";
             els.typingIndicator.style.display = "none";
-            els.messageInput.focus();
+            if (!isNativeApp) {
+                els.messageInput.focus();
+            }
         }
     }
 
@@ -950,6 +1061,86 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     els.openDisclaimerBtn.addEventListener("click", () => openModal(els.disclaimerModal));
+
+    // Mobile Server Settings Modal (visible inside native Capacitor app)
+    if (isNativeApp && els.openServerSettingsBtn) {
+        els.openServerSettingsBtn.style.display = "inline-flex";
+        els.openServerSettingsBtn.addEventListener("click", () => {
+            if (els.sidebar.classList.contains("open")) closeSidebar();
+            els.serverUrlInput.value = getApiBaseUrl();
+            els.serverTestStatus.textContent = "";
+            openModal(els.serverModal);
+        });
+    }
+
+    if (els.saveServerUrlBtn) {
+        els.saveServerUrlBtn.addEventListener("click", async () => {
+            const raw = (els.serverUrlInput.value || "").trim().replace(/\/+$/, "");
+            if (!raw || !/^https?:\/\//i.test(raw)) {
+                els.serverTestStatus.textContent = "Please enter a valid http:// or https:// URL.";
+                els.serverTestStatus.className = "text-danger";
+                return;
+            }
+            localStorage.setItem("mediguide_api_base", raw);
+            els.serverTestStatus.textContent = "Testing connection...";
+            els.serverTestStatus.className = "text-muted";
+            try {
+                const res = await fetch(`${raw}/api/health`);
+                const data = await res.json();
+                if (res.ok && data.status === "success") {
+                    els.serverTestStatus.textContent = `Connected! (${data.message})`;
+                    els.serverTestStatus.className = "text-success";
+                    showToast("Backend server connected", "success");
+                    loadMedicines();
+                } else {
+                    els.serverTestStatus.textContent = "Server responded with an unexpected status.";
+                    els.serverTestStatus.className = "text-warning";
+                }
+            } catch (err) {
+                els.serverTestStatus.textContent = "Saved, but unable to reach /api/health right now.";
+                els.serverTestStatus.className = "text-warning";
+            }
+        });
+    }
+
+    if (els.resetServerUrlBtn) {
+        els.resetServerUrlBtn.addEventListener("click", () => {
+            localStorage.removeItem("mediguide_api_base");
+            els.serverUrlInput.value = DEFAULT_MOBILE_API_BASE;
+            els.serverTestStatus.textContent = "Reset to default configured URL.";
+            els.serverTestStatus.className = "text-muted";
+        });
+    }
+
+    // Native Capacitor Lifecycle Hooks (Android Back Button & Keyboard)
+    if (isNativeApp && window.Capacitor && window.Capacitor.Plugins) {
+        const { App: CapApp, Keyboard: CapKeyboard } = window.Capacitor.Plugins;
+
+        if (CapApp && typeof CapApp.addListener === "function") {
+            CapApp.addListener("backButton", () => {
+                const activeModals = document.querySelectorAll(".modal-overlay.active");
+                if (activeModals.length > 0) {
+                    activeModals.forEach(closeModal);
+                    return;
+                }
+                if (els.sidebar.classList.contains("open")) {
+                    closeSidebar();
+                    return;
+                }
+                if (typeof CapApp.minimizeApp === "function") {
+                    CapApp.minimizeApp();
+                } else if (typeof CapApp.exitApp === "function") {
+                    CapApp.exitApp();
+                }
+            });
+        }
+
+        if (CapKeyboard && typeof CapKeyboard.addListener === "function") {
+            CapKeyboard.addListener("keyboardDidShow", () => {
+                scrollToBottom();
+            });
+        }
+    }
 
     // Initializations
     initTheme();

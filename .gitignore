@@ -10,8 +10,22 @@ env/
 __pycache__/
 *.py[cod]
 
-# VS Code
+# Node & Mobile build artifacts
+node_modules/
+www/
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
+ios/App/Pods/
+ios/DerivedData/
+*.jks
+*.keystore
+
+# VS Code & JetBrains / Android Studio
 .vscode/
+.idea/
+gradle-*/
 
 # OS files
 .DS_Store

@@ -2,8 +2,10 @@
 <html lang="en" data-theme="light">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <meta name="theme-color" content="#0d9488">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="description" content="MediGuide AI - Intelligent Medical Information Assistant with Safety Triage Guardrails">
     
     <title>MediGuide AI — Clinical Triage & Health Assistant</title>
@@ -134,6 +136,9 @@
                 </div>
 
                 <div class="footer-btn-row">
+                    <button class="icon-btn-round" id="openServerSettingsBtn" title="Backend Server Settings" aria-label="Backend Server Settings" style="display: none;">
+                        <i class="fa-solid fa-server"></i>
+                    </button>
                     <button class="icon-btn-round" id="soundToggleBtn" title="Toggle audio cues" aria-label="Toggle audio cues">
                         <i class="fa-solid fa-volume-high" id="soundIcon"></i>
                     </button>
@@ -648,6 +653,43 @@
     </div>
 
 
+    <!-- 5. Mobile Backend Server Settings Modal -->
+    <div class="modal-overlay" id="serverModal" role="dialog" aria-modal="true" aria-labelledby="serverModalTitle">
+        <div class="modal-box modal-md">
+            <div class="modal-header">
+                <div class="modal-title-wrap">
+                    <div class="modal-icon text-teal">
+                        <i class="fa-solid fa-server"></i>
+                    </div>
+                    <div>
+                        <h3 id="serverModalTitle">Backend Server Configuration</h3>
+                        <p>Connect the mobile app to your deployed MediGuide AI Flask server</p>
+                    </div>
+                </div>
+                <button class="modal-close-btn" data-close="serverModal" aria-label="Close modal">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+
+            <div class="modal-body legal-text-content">
+                <p>
+                    Enter the HTTPS URL of your hosted MediGuide AI backend (e.g., Vercel, Render, or Railway), or use <code>http://10.0.2.2:5000</code> for the Android Emulator running Flask locally.
+                </p>
+                <div class="med-search-wrap" style="margin-top: 12px;">
+                    <i class="fa-solid fa-link med-search-icon"></i>
+                    <input type="url" id="serverUrlInput" placeholder="https://your-mediguide-api.vercel.app" autocomplete="off" autocapitalize="none" spellcheck="false">
+                </div>
+                <p id="serverTestStatus" style="margin-top: 10px; font-size: 0.85rem;"></p>
+            </div>
+
+            <div class="modal-footer">
+                <button class="btn btn-secondary" id="resetServerUrlBtn">Reset Default</button>
+                <button class="btn btn-primary" id="saveServerUrlBtn">Save & Test</button>
+            </div>
+        </div>
+    </div>
+
+
     <!-- ============================================== -->
     <!-- FLOATING TOAST NOTIFICATION                    -->
     <!-- ============================================== -->
@@ -657,7 +699,8 @@
     </div>
 
 
-    <!-- Application Script -->
+    <!-- Application Configuration & Script -->
+    <script src="{{ url_for('static', filename='js/config.js') }}"></script>
     <script src="{{ url_for('static', filename='js/script.js') }}"></script>
 
 </body>
