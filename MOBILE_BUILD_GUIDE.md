@@ -94,5 +94,6 @@ Because MediGuide AI provides health and medication information, both stores rev
 3. **Google Play Health Apps Declaration**: Complete the *Health* declaration in Play Console App Content (categorize as informational/educational health reference, not a medical device).
 4. **Permissions Justification**:
    - `INTERNET`: Required for AI health assistant responses.
-   - `RECORD_AUDIO` / `NSMicrophoneUsageDescription`: Used only when the user taps the microphone button for voice input.
+   - *(Android)* `RECORD_AUDIO` is omitted from `AndroidManifest.xml` to keep Play Store permissions minimal; users can use their Android keyboard's built-in voice dictation.
+   - *(iOS)* `NSMicrophoneUsageDescription` and `NSSpeechRecognitionUsageDescription` are included in `Info.plist` if WebKit requests voice input.
 5. **Version Bumps**: For future releases, increment `versionCode` / `versionName` in `android/app/build.gradle` and `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION` in Xcode (`ios/App/App.xcodeproj`).

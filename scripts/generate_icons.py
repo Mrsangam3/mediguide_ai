@@ -202,7 +202,13 @@ def main():
     for fname in ("splash-2732x2732.png", "splash-2732x2732-1.png", "splash-2732x2732-2.png"):
         (ios_splash_dir / fname).write_bytes(ios_splash)
 
-    print("Generated branded MediGuide AI icons and splash screens for Android & iOS.")
+    # Google Play Console store listing graphics
+    store_dir = root / "store-assets"
+    store_dir.mkdir(parents=True, exist_ok=True)
+    (store_dir / "play-store-icon-512x512.png").write_bytes(make_icon(512, "square"))
+    (store_dir / "feature-graphic-1024x500.png").write_bytes(make_splash(1024, 500))
+
+    print("Generated branded MediGuide AI icons, splash screens, and Play Store graphics.")
 
 
 if __name__ == "__main__":

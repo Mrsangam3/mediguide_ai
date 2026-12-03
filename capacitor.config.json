@@ -9,6 +9,12 @@
     ]
   },
   "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    },
+    "CapacitorCookies": {
+      "enabled": true
+    },
     "SplashScreen": {
       "launchShowDuration": 1800,
       "launchAutoHide": true,

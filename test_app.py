@@ -16,6 +16,12 @@ def test_home_page(client):
     assert b"MediGuide" in response.data
 
 
+def test_privacy_page(client):
+    response = client.get("/privacy")
+    assert response.status_code == 200
+    assert b"Privacy Policy" in response.data
+
+
 def test_health_check(client):
     response = client.get("/api/health")
     assert response.status_code == 200
